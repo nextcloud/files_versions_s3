@@ -15,8 +15,10 @@ use OCA\FilesVersionsS3\Command\S3Config;
 use OCA\FilesVersionsS3\Tests\TestCase;
 use OCA\FilesVersionsS3\Versions\S3VersionProvider;
 use OCP\Files\FileInfo;
+use OCP\IL10N;
 use OCP\IUser;
 use OCP\Server;
+use Psr\Log\LoggerInterface;
 
 /**
  * @group DB
@@ -45,7 +47,10 @@ class S3VersionProviderTest extends TestCase {
 			$this->markTestSkipped('No S3 configured');
 		}
 		$this->config = current($configs);
-		$this->versionProvider = new S3VersionProvider();
+		$this->versionProvider = new S3VersionProvider(
+			$this->createMock(IL10N::class),
+			$this->createMock(LoggerInterface::class),
+		);
 		$this->user = $this->createMock(IUser::class);
 		$this->backend = $this->createMock(IVersionBackend::class);
 

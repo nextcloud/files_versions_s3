@@ -9,16 +9,26 @@ declare(strict_types=1);
 namespace OCA\FilesVersionsS3\Versions;
 
 use Aws\Api\DateTimeResult;
+use Aws\S3\Exception\S3Exception;
 use Aws\S3\S3Client;
 use OC\Files\ObjectStore\S3;
+use OCA\DAV\Connector\Sabre\Exception\Forbidden;
 use OCA\Files_External\Lib\Storage\AmazonS3;
 use OCA\Files_Versions\Versions\IVersion;
 use OCA\Files_Versions\Versions\IVersionBackend;
 use OCA\Files_Versions\Versions\Version;
 use OCP\Files\FileInfo;
+use OCP\IL10N;
 use OCP\IUser;
+use Psr\Log\LoggerInterface;
 
 class S3VersionProvider {
+	public function __construct(
+		private readonly IL10N $l10n,
+		private readonly LoggerInterface $logger,
+	) {
+	}
+
 	/**
 	 * @param S3|AmazonS3 $objectStore
 	 * @param string $urn
@@ -196,15 +206,69 @@ class S3VersionProvider {
 	 * @param string $urn
 	 * @param string $versionId
 	 * @throws \OCP\Files\NotFoundException
+	 * @throws Forbidden if the storage refuses to delete the version
 	 */
 	public function deleteVersion($objectStore, string $urn, string $versionId) {
 		$client = $objectStore->getConnection();
 		$bucket = $objectStore->getBucket();
 
-		$client->deleteObject([
+		try {
+			$client->deleteObject([
+				'Bucket' => $bucket,
+				'Key' => $urn,
+				'VersionId' => $versionId,
+			]);
+		} catch (S3Exception $e) {
+			if (!$this->isDeleteRefusal($e)) {
+				throw $e;
+			}
+			$this->logger->warning('The storage refused to delete version ' . $versionId . ' of ' . $urn, ['exception' => $e]);
+			throw new Forbidden($this->getRefusalMessage($client, $bucket, $urn, $versionId));
+		}
+	}
+
+	/**
+	 * Object Lock and access policies refuse a delete with AccessDenied (AWS, Ceph RGW),
+	 * MinIO answers InvalidRequest for a version under retention or legal hold.
+	 */
+	private function isDeleteRefusal(S3Exception $e): bool {
+		$code = $e->getAwsErrorCode();
+		if ($code === 'AccessDenied') {
+			return true;
+		}
+		return $code === 'InvalidRequest' && str_contains((string)$e->getAwsErrorMessage(), 'WORM');
+	}
+
+	private function getRefusalMessage(S3Client $client, string $bucket, string $urn, string $versionId): string {
+		$target = [
 			'Bucket' => $bucket,
 			'Key' => $urn,
 			'VersionId' => $versionId,
-		]);
+		];
+
+		try {
+			/** @var array{Status?: string}|null $legalHold */
+			$legalHold = $client->getObjectLegalHold($target)['LegalHold'];
+			if (($legalHold['Status'] ?? '') === 'ON') {
+				return $this->l10n->t('This version is under legal hold and cannot be deleted');
+			}
+		} catch (S3Exception $e) {
+			$this->logger->debug('Could not read the legal hold of version ' . $versionId . ' of ' . $urn, ['exception' => $e]);
+		}
+
+		try {
+			/** @var array{RetainUntilDate?: DateTimeResult}|null $retention */
+			$retention = $client->getObjectRetention($target)['Retention'];
+			$retainUntil = $retention['RetainUntilDate'] ?? null;
+			if ($retainUntil !== null && $retainUntil->getTimestamp() > time()) {
+				return $this->l10n->t('This version is protected by the storage until %s', [
+					(string)$this->l10n->l('date', \DateTime::createFromInterface($retainUntil), ['width' => 'long']),
+				]);
+			}
+		} catch (S3Exception $e) {
+			$this->logger->debug('Could not read the retention of version ' . $versionId . ' of ' . $urn, ['exception' => $e]);
+		}
+
+		return $this->l10n->t('The storage refused to delete this version');
 	}
 }
