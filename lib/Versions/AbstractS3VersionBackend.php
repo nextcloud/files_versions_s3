@@ -16,6 +16,8 @@ use OCA\Files_Versions\Versions\IDeletableVersionBackend;
 use OCA\Files_Versions\Versions\IMetadataVersionBackend;
 use OCA\Files_Versions\Versions\IVersion;
 use OCA\Files_Versions\Versions\IVersionBackend;
+use OCA\FilesVersionsS3\AuditLog\Operation;
+use OCP\EventDispatcher\IEventDispatcher;
 use OCP\Files\File;
 use OCP\Files\FileInfo;
 use OCP\Files\Node as INode;
@@ -28,6 +30,7 @@ abstract class AbstractS3VersionBackend implements IVersionBackend, IMetadataVer
 	public function __construct(
 		private readonly S3VersionProvider $versionProvider,
 		private readonly IUserSession $userSession,
+		private readonly IEventDispatcher $eventDispatcher,
 	) {
 	}
 
@@ -120,6 +123,10 @@ abstract class AbstractS3VersionBackend implements IVersionBackend, IMetadataVer
 		$s3 = $this->getS3($source);
 		if ($s3) {
 			$this->versionProvider->deleteVersion($s3, $this->getUrn($version->getSourceFile()), $version->getRevisionId());
+			$this->eventDispatcher->dispatchTyped(Operation::VersionDeleted->event('Version %s of file %s was deleted', [
+				'versionId' => $version->getRevisionId(),
+				'fileId' => $source->getId(),
+			]));
 		}
 	}
 
